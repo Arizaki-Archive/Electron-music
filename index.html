@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Electron Music Player</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.youtube.com https://i.ytimg.com; img-src 'self' https://i.ytimg.com; media-src 'self' https://www.youtube.com;">
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background-color: #f4f4f9;
+    }
+    h1 {
+      color: #333;
+      text-align: center;
+    }
+    .container {
+      max-width: 800px;
+      margin: 0 auto;
+      background-color: #fff;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+    }
+    .search-container {
+      display: flex;
+      margin-bottom: 20px;
+    }
+    .search-container input {
+      flex: 1;
+      padding: 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+    }
+    .search-container button {
+      padding: 10px 20px;
+      background-color: #007bff;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      margin-left: 10px;
+      cursor: pointer;
+    }
+    .search-container button:hover {
+      background-color: #0056b3;
+    }
+    .results-container {
+      margin-top: 20px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 20px;
+    }
+    .track-card {
+      background-color: #f9f9f9;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+      transition: transform 0.2s;
+    }
+    .track-card:hover {
+      transform: scale(1.05);
+    }
+    .track-card img {
+      width: 100%;
+      height: 150px;
+      object-fit: cover;
+    }
+    .track-card .track-info {
+      padding: 10px;
+    }
+    .track-card .track-info h3 {
+      margin: 0 0 10px 0;
+      font-size: 16px;
+    }
+    .track-card button {
+      padding: 5px 10px;
+      background-color: #28a745;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      width: 100%;
+    }
+    .track-card button:hover {
+      background-color: #218838;
+    }
+    .player-container {
+      margin-top: 20px;
+      display: flex;
+      align-items: center;
+    }
+    .player-container audio {
+      flex: 1;
+    }
+    .error-message {
+      background-color: #f8d7da;
+      color: #721c24;
+      padding: 10px;
+      border-radius: 4px;
+      margin-top: 10px;
+      display: none;
+    }
+    .loading {
+      text-align: center;
+      padding: 20px;
+      color: #666;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Electron Music Player</h1>
+    <div class="search-container">
+      <input type="text" id="search-input" placeholder="Search for music...">
+      <button id="search-button">Search</button>
+    </div>
+    <div class="error-message" id="error-message"></div>
+    <div class="results-container" id="results-container">
+      <!-- Les résultats de recherche seront affichés ici -->
+    </div>
+    <div class="player-container">
+      <audio id="audio-player" controls></audio>
+    </div>
+  </div>
+  <script>
+    const { ipcRenderer } = require('electron');
+
+    const searchInput = document.getElementById('search-input');
+    const searchButton = document.getElementById('search-button');
+    const resultsContainer = document.getElementById('results-container');
+    const audioPlayer = document.getElementById('audio-player');
+    const errorMessage = document.getElementById('error-message');
+
+    let currentTrack = null;
+
+    searchButton.addEventListener('click', searchMusic);
+    searchInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') {
+        searchMusic();
+      }
+    });
+
+    function showError(message) {
+      errorMessage.textContent = message;
+      errorMessage.style.display = 'block';
+      setTimeout(() => {
+        errorMessage.style.display = 'none';
+      }, 5000);
+    }
+
+    function showLoading() {
+      resultsContainer.innerHTML = '<div class="loading">Searching...</div>';
+    }
+
+    async function searchMusic() {
+      const query = searchInput.value.trim();
+      if (!query) return;
+
+      showLoading();
+      errorMessage.style.display = 'none';
+
+      try {
+        // Essayer d'abord la recherche via IPC (plus fiable)
+        try {
+          const results = await ipcRenderer.invoke('search-youtube', query);
+          if (results && results.length > 0) {
+            displayResults(results);
+            return;
+          }
+        } catch (ipcError) {
+          console.warn('IPC search failed, using fallback:', ipcError);
+        }
+
+        // Fallback vers la méthode originale si IPC échoue
+        const youtubeResults = await searchYouTube(query);
+        if (youtubeResults.length > 0) {
+          displayResults(youtubeResults);
+        } else {
+          resultsContainer.innerHTML = '<div class="loading">No results found</div>';
+        }
+      } catch (error) {
+        console.error('Error searching music:', error);
+        showError('Error searching for music. Please try again.');
+        resultsContainer.innerHTML = '';
+      }
+    }
+
+    async function searchYouTube(query) {
+      try {
+        const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+        const response = await fetch(searchUrl);
+        
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        
+        const html = await response.text();
+        const videoIds = extractVideoIds(html);
+        
+        if (videoIds.length === 0) {
+          return [];
+        }
+
+        // Limiter à 12 résultats pour éviter les timeouts
+        const limitedIds = videoIds.slice(0, 12);
+        const videoDetails = await Promise.allSettled(
+          limitedIds.map(id => getVideoDetails(id))
+        );
+        
+        return videoDetails
+          .filter(result => result.status === 'fulfilled' && result.value !== null)
+          .map(result => result.value);
+      } catch (error) {
+        console.error('Error searching YouTube:', error);
+        throw error;
+      }
+    }
+
+    function extractVideoIds(html) {
+      const regex = /\/watch\?v=([a-zA-Z0-9_-]{11})/g;
+      const videoIds = new Set(); // Utiliser un Set pour éviter les doublons
+      let match;
+      
+      while ((match = regex.exec(html)) !== null && videoIds.size < 20) {
+        videoIds.add(match[1]);
+      }
+      
+      return Array.from(videoIds);
+    }
+
+    async function getVideoDetails(videoId) {
+      try {
+        // Ajouter un timeout pour éviter les blocages
+        const timeoutPromise = new Promise((_, reject) => 
+          setTimeout(() => reject(new Error('Timeout')), 10000)
+        );
+        
+        const videoInfoPromise = ytdl.getBasicInfo(`https://www.youtube.com/watch?v=${videoId}`);
+        
+        const videoInfo = await Promise.race([videoInfoPromise, timeoutPromise]);
+        
+        if (!videoInfo || !videoInfo.videoDetails) {
+          return null;
+        }
+        
+        return {
+          id: videoId,
+          title: videoInfo.videoDetails.title || 'Unknown Title',
+          thumbnail: videoInfo.videoDetails.thumbnails?.[0]?.url || '',
+          duration: videoInfo.videoDetails.lengthSeconds || 0,
+          source: 'YouTube'
+        };
+      } catch (error) {
+        console.error(`Error getting video details for ${videoId}:`, error);
+        return null;
+      }
+    }
+
+    function displayResults(results) {
+      resultsContainer.innerHTML = '';
+      results.forEach(result => {
+        const trackElement = document.createElement('div');
+        trackElement.className = 'track-card';
+        
+        const duration = result.duration ? formatDuration(result.duration) : '';
+        
+        trackElement.innerHTML = `
+          <img src="${result.thumbnail}" alt="${result.title}" onerror="this.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjE1MCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZGRkIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtZmFtaWx5PSJBcmlhbCIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5OSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZHk9Ii4zZW0iPk5vIEltYWdlPC90ZXh0Pjwvc3ZnPg=='">
+          <div class="track-info">
+            <h3 title="${result.title}">${result.title.length > 50 ? result.title.substring(0, 50) + '...' : result.title}</h3>
+            ${duration ? `<p style="margin: 5px 0; color: #666; font-size: 12px;">${duration}</p>` : ''}
+            <button onclick="playTrack('${result.id}')">Play</button>
+          </div>
+        `;
+        resultsContainer.appendChild(trackElement);
+      });
+    }
+
+    function formatDuration(seconds) {
+      const mins = Math.floor(seconds / 60);
+      const secs = seconds % 60;
+      return `${mins}:${secs.toString().padStart(2, '0')}`;
+    }
+
+    async function playTrack(id) {
+      try {
+        showError('Loading track...');
+        
+        // Utiliser la nouvelle méthode IPC
+        const result = await ipcRenderer.invoke('get-stream-url', id);
+        
+        if (result && result.url) {
+          audioPlayer.src = result.url;
+          await audioPlayer.play();
+          currentTrack = { 
+            id, 
+            source: 'YouTube',
+            title: result.info?.title || 'Unknown Title'
+          };
+          updateDiscordRPC();
+          errorMessage.style.display = 'none';
+        } else {
+          throw new Error('Could not get stream URL');
+        }
+      } catch (error) {
+        console.error('Error playing track:', error);
+        showError(`Error playing track: ${error.message}`);
+      }
+    }
+
+    async function getYouTubeStreamUrl(videoId) {
+      try {
+        // Essayer d'abord avec yt-dlp si disponible
+        const ytdlpAvailable = await ipcRenderer.invoke('check-ytdlp');
+        
+        if (ytdlpAvailable) {
+          try {
+            const streamUrl = await ipcRenderer.invoke('get-stream-url', videoId);
+            if (streamUrl) {
+              return streamUrl;
+            }
+          } catch (ytdlpError) {
+            console.warn('yt-dlp failed, falling back to ytdl-core:', ytdlpError);
+          }
+        }
+
+        // Fallback vers ytdl-core
+        const options = {
+          quality: 'highestaudio',
+          filter: 'audioonly',
+          requestOptions: {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+            }
+          }
+        };
+
+        const timeoutPromise = new Promise((_, reject) => 
+          setTimeout(() => reject(new Error('Timeout getting stream')), 15000)
+        );
+        
+        const videoInfoPromise = ytdl.getInfo(`https://www.youtube.com/watch?v=${videoId}`, options);
+        const videoInfo = await Promise.race([videoInfoPromise, timeoutPromise]);
+        
+        if (!videoInfo || !videoInfo.formats) {
+          throw new Error('No video info found');
+        }
+
+        const audioFormats = videoInfo.formats.filter(format => 
+          format.hasAudio && !format.hasVideo
+        );
+        
+        if (audioFormats.length === 0) {
+          throw new Error('No audio formats found');
+        }
+
+        const format = audioFormats.reduce((best, current) => {
+          if (!best) return current;
+          const bestBitrate = parseInt(best.audioBitrate) || 0;
+          const currentBitrate = parseInt(current.audioBitrate) || 0;
+          return currentBitrate > bestBitrate ? current : best;
+        });
+
+        if (!format || !format.url) {
+          throw new Error('No valid format URL found');
+        }
+
+        return format.url;
+      } catch (error) {
+        console.error('Error getting YouTube stream URL:', error);
+        throw new Error('Could not extract audio stream. Please try installing yt-dlp for better compatibility.');
+      }
+    }
+
+    function updateDiscordRPC() {
+      if (currentTrack) {
+        try {
+          ipcRenderer.send('update-discord-rpc', {
+            details: `♪ ${currentTrack.title || 'Playing music'}`,
+            state: `From ${currentTrack.source}`,
+            largeImageKey: 'music',
+            largeImageText: 'Music Player'
+          });
+        } catch (error) {
+          console.error('Error updating Discord RPC:', error);
+        }
+      }
+    }
+
+    // Vérifier les bibliothèques disponibles au démarrage
+    async function checkAvailableLibraries() {
+      try {
+        const libraries = await ipcRenderer.invoke('check-libraries');
+        console.log('Available libraries:', libraries);
+        
+        if (!libraries['play-dl'] && !libraries['youtube-dl-exec']) {
+          showError('No audio extraction libraries available. Please install play-dl or youtube-dl-exec.');
+        }
+      } catch (error) {
+        console.error('Error checking libraries:', error);
+      }
+    }
+
+    // Initialiser l'application
+    document.addEventListener('DOMContentLoaded', () => {
+      checkAvailableLibraries();
+    });
+
+    window.playTrack = playTrack;
+  </script>
+</body>
+</html>
